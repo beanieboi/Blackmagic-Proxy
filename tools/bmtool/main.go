@@ -3,6 +3,7 @@
 //	bmtool mockcam [-addr 192.168.7.2]            fake camera REST API on :80 and :443
 //	bmtool check   [-host 192.168.4.1]            exercise the proxy end to end
 //	bmtool ota     [-host 192.168.4.1] image.bin  push firmware over WiFi
+//	bmtool stress  [-host 192.168.4.1] [-soak 60s] abort/half-close/overflow/idle/soak phases
 package main
 
 import (
@@ -30,7 +31,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: bmtool mockcam|check|ota [flags]")
+		fmt.Fprintln(os.Stderr, "usage: bmtool mockcam|check|ota|stress [flags]")
 		os.Exit(2)
 	}
 	args := os.Args[2:]
@@ -41,6 +42,8 @@ func main() {
 		check(args)
 	case "ota":
 		ota(args)
+	case "stress":
+		stress(args)
 	default:
 		fmt.Fprintln(os.Stderr, "unknown command", os.Args[1])
 		os.Exit(2)
