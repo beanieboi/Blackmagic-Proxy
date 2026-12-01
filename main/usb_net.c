@@ -32,6 +32,7 @@
 #include <string.h>
 #include "esp_attr.h"
 #include "esp_event.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_rom_sys.h"
@@ -111,7 +112,7 @@ static _Atomic uint32_t s_canary_hits;
 
 static uint8_t *frame_alloc(size_t len)
 {
-    uint8_t *b = malloc(FRAME_HDR + len + sizeof(uint32_t));
+    uint8_t *b = heap_caps_malloc_prefer(FRAME_HDR + len + sizeof(uint32_t), 2, MALLOC_CAP_SPIRAM, MALLOC_CAP_DEFAULT);
     if (!b) {
         return NULL;
     }
@@ -255,6 +256,31 @@ static void schedule_kick(bool in_isr)
     }
 }
 
+/* TX watchdog: if TinyUSB's event queue was full, the deferred kick (or even the IN
+ * completion) is dropped and TX would sit forever. Re-kick when frames wait but none
+ * went out for a while; if that doesn't help either, the endpoint itself is wedged. */
+static void tx_watchdog_task(void *arg)
+{
+    uint32_t last_tx = 0, stuck = 0;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(500));
+        uint32_t tx = s_st.tx_frames;
+        if (!tud_ready() || uxQueueMessagesWaiting(s_txq) == 0 || tx != last_tx) {
+            last_tx = tx;
+            stuck = 0;
+            continue;
+        }
+        stuck++;
+        if (stuck == 1 || stuck % 20 == 0) {
+            ESP_LOGW(TAG, "tx stalled: %u frames queued, can_xmit %d, kick pending %d (%lu x 500 ms)",
+                     (unsigned)uxQueueMessagesWaiting(s_txq), tud_network_can_xmit(0), (int)s_kick_pending,
+                     (unsigned long)stuck);
+        }
+        atomic_store(&s_kick_pending, false);
+        schedule_kick(false);
+    }
+}
+
 /* every queued TinyUSB event; an IN completion frees the endpoint -> push the next frame */
 void tud_event_hook_cb(uint8_t rhport, uint32_t eventid, bool in_isr)
 {
@@ -357,6 +383,7 @@ static esp_err_t nic_start(tinyusb_config_t *cfg)
 {
     const usb_profile_t *p = &s_profiles[s_profile];
     s_txq = xQueueCreate(TXQ_LEN, sizeof(txf_t));
+    xTaskCreate(tx_watchdog_task, "usb_txwd", 2560, NULL, 3, NULL);
     memcpy(tud_network_mac_address, s_host_mac, 6);
     snprintf(s_mac_str, sizeof(s_mac_str), "%02X%02X%02X%02X%02X%02X", MAC2STR(s_host_mac));
     snprintf(s_serial_str, sizeof(s_serial_str), "%02X%02X%02X%02X%02X%02X", MAC2STR(s_own_mac));
