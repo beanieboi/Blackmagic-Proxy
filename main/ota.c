@@ -16,6 +16,8 @@
 
 static const char *TAG = "ota";
 
+#define OTA_MAX_TIMEOUTS 3 /* x recv_wait_timeout (15 s) without data -> abort */
+
 void ota_mark_valid(void)
 {
     const esp_partition_t *run = esp_ota_get_running_partition();
@@ -58,11 +60,19 @@ esp_err_t ota_post_handler(httpd_req_t *req)
 
     static char buf[4096];
     size_t left = req->content_len;
+    int timeouts = 0;
     while (left > 0) {
         int n = httpd_req_recv(req, buf, left < sizeof(buf) ? left : sizeof(buf));
         if (n == HTTPD_SOCK_ERR_TIMEOUT) {
+            /* a client that vanished without FIN would otherwise pin the (single) httpd task forever */
+            if (++timeouts >= OTA_MAX_TIMEOUTS) {
+                esp_ota_abort(h);
+                ESP_LOGE(TAG, "upload stalled, aborted with %u bytes left", (unsigned)left);
+                return ESP_FAIL;
+            }
             continue;
         }
+        timeouts = 0;
         if (n <= 0) {
             esp_ota_abort(h);
             ESP_LOGE(TAG, "receive failed");
