@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -24,6 +25,7 @@
 #define SEND_TIMEOUT_S    30
 #define RELAY_STACK       3072 /* measured peak ~860 B (/tasks) */
 #define DRAIN_IDLE_S      5    /* after client EOF: close once the camera is quiet this long */
+#define EVICT_IDLE_S      10   /* all slots busy: a connection idle this long may be evicted */
 
 static const char *TAG = "relay";
 static SemaphoreHandle_t s_slots;
@@ -112,8 +114,17 @@ static bool send_all(int fd, const uint8_t *buf, int len)
     return true;
 }
 
-/* splice one accepted client to the camera until both directions are closed */
-static void relay_conn(conn_arg_t a, uint8_t *buf)
+/* Per-worker state shared with the listeners, for evicting idle connections when full. */
+typedef struct {
+    uint8_t *buf;
+    _Atomic bool busy;
+    _Atomic bool evict;
+    _Atomic TickType_t last_io; /* last byte relayed in either direction */
+} worker_t;
+static worker_t s_workers[RELAY_MAX_CONN];
+
+/* splice one accepted client to the camera until either side is done */
+static void relay_conn(worker_t *w, conn_arg_t a)
 {
     int fds[2] = {a.fd, -1};
 
@@ -133,28 +144,39 @@ static void relay_conn(conn_arg_t a, uint8_t *buf)
      * So: camera EOF -> close both (graceful, queued data still goes out; the camera pcb is
      * the passive closer). Client EOF -> stop reading the client, keep relaying the camera's
      * response until it closes or goes idle, then close both.
+     * select() wakes every second so a listener can evict us when all slots are taken.
      */
     bool client_eof = false;
     for (;;) {
+        if (w->evict) {
+            ESP_LOGI(TAG, ":%u evicted after %lus idle (all slots busy)", a.port,
+                     (unsigned long)pdTICKS_TO_MS(xTaskGetTickCount() - w->last_io) / 1000);
+            break;
+        }
+        TickType_t idle = xTaskGetTickCount() - w->last_io;
+        if (client_eof && idle >= pdMS_TO_TICKS(DRAIN_IDLE_S * 1000)) {
+            break; /* client finished and the camera has gone quiet */
+        }
         fd_set rfds;
         FD_ZERO(&rfds);
         FD_SET(fds[1], &rfds); // NOLINT(clang-analyzer-security.ArrayBound): lwIP FD_SETSIZE covers all its fds
         if (!client_eof) {
             FD_SET(fds[0], &rfds); // NOLINT(clang-analyzer-security.ArrayBound): lwIP FD_SETSIZE covers all its fds
         }
-        struct timeval idle = {.tv_sec = DRAIN_IDLE_S};
+        struct timeval tick = {.tv_sec = 1};
         int maxfd = fds[0] > fds[1] ? fds[0] : fds[1];
-        int r = select(maxfd + 1, &rfds, NULL, NULL, client_eof ? &idle : NULL);
-        if (r <= 0) {
-            break; /* error, or camera idle after the client finished */
+        int r = select(maxfd + 1, &rfds, NULL, NULL, &tick);
+        if (r < 0) {
+            break;
         }
-        for (int i = 0; i < 2; i++) {
+        for (int i = 0; r > 0 && i < 2; i++) {
             if (!FD_ISSET(fds[i], &rfds)) {
                 continue;
             }
-            int n = recv(fds[i], buf, RELAY_BUF, 0);
+            int n = recv(fds[i], w->buf, RELAY_BUF, 0);
             if (n > 0) {
-                if (!send_all(fds[!i], buf, n)) {
+                w->last_io = xTaskGetTickCount();
+                if (!send_all(fds[!i], w->buf, n)) {
                     goto out;
                 }
             } else if (n == 0 && i == 0) {
@@ -176,13 +198,34 @@ out:
  * semaphores freed with the task) and a fixed memory footprint. */
 static void worker_task(void *p)
 {
-    uint8_t *buf = p;
+    worker_t *w = p;
     conn_arg_t a;
     for (;;) {
         xQueueReceive(s_jobs, &a, portMAX_DELAY);
-        relay_conn(a, buf);
+        w->last_io = xTaskGetTickCount();
+        w->evict = false;
+        w->busy = true;
+        relay_conn(w, a);
+        w->busy = false;
         s_active--;
         xSemaphoreGive(s_slots);
+    }
+}
+
+/* all slots taken: ask the connection idle the longest (>= EVICT_IDLE_S) to go away */
+static void evict_idlest(void)
+{
+    worker_t *victim = NULL;
+    TickType_t now = xTaskGetTickCount(), longest = pdMS_TO_TICKS(EVICT_IDLE_S * 1000);
+    for (int i = 0; i < RELAY_MAX_CONN; i++) {
+        worker_t *w = &s_workers[i];
+        if (w->busy && !w->evict && now - w->last_io >= longest) {
+            longest = now - w->last_io;
+            victim = w;
+        }
+    }
+    if (victim) {
+        victim->evict = true;
     }
 }
 
@@ -207,12 +250,10 @@ static void listen_task(void *p)
     ESP_LOGI(TAG, "listening :%u -> camera:%u", port, port);
 
     for (;;) {
-        xSemaphoreTake(s_slots, portMAX_DELAY);
         struct sockaddr_in peer;
         socklen_t pl = sizeof(peer);
         int fd = accept(ls, (struct sockaddr *)&peer, &pl);
         if (fd < 0) {
-            xSemaphoreGive(s_slots);
             vTaskDelay(pdMS_TO_TICKS(100));
             continue;
         }
@@ -223,8 +264,12 @@ static void listen_task(void *p)
         esp_netif_ip_info_t usb_ip;
         if (esp_netif_get_ip_info(usb_net_netif(), &usb_ip) == ESP_OK && local.sin_addr.s_addr == usb_ip.ip.addr) {
             close(fd);
-            xSemaphoreGive(s_slots);
             continue;
+        }
+        /* wait for a free worker; while all are busy, keep evicting idle ones. Further
+         * clients queue in the listen backlog meanwhile, as before. */
+        while (xSemaphoreTake(s_slots, pdMS_TO_TICKS(1000)) != pdTRUE) {
+            evict_idlest();
         }
         conn_arg_t a = {.fd = fd, .port = port};
         s_active++;
@@ -244,9 +289,9 @@ esp_err_t relay_start(void)
         return ESP_ERR_NO_MEM;
     }
     for (int i = 0; i < RELAY_MAX_CONN; i++) {
-        uint8_t *buf = malloc(RELAY_BUF);
-        if (!buf || xTaskCreate(worker_task, "relay_conn", RELAY_STACK, buf, 5, NULL) != pdPASS) {
-            free(buf);
+        worker_t *w = &s_workers[i];
+        w->buf = heap_caps_malloc_prefer(RELAY_BUF, 2, MALLOC_CAP_SPIRAM, MALLOC_CAP_DEFAULT);
+        if (!w->buf || xTaskCreate(worker_task, "relay_conn", RELAY_STACK, w, 5, NULL) != pdPASS) {
             ESP_LOGE(TAG, "worker %d: out of memory", i);
             return ESP_ERR_NO_MEM;
         }
