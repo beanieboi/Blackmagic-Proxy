@@ -258,6 +258,18 @@ static esp_err_t h_wifi(httpd_req_t *req)
         }
         got += n;
     }
+    if (httpd_query_key_value(body, "forget", ssid, sizeof(ssid)) == ESP_OK) {
+        urldecode(ssid);
+        esp_err_t err = wifi_forget(ssid);
+        if (err == ESP_ERR_NOT_FOUND) {
+            return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "not a saved network (built-ins can't be forgotten)");
+        }
+        if (err != ESP_OK) {
+            return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "nvs write failed");
+        }
+        ESP_LOGI(TAG, "forgot sta network '%s', rebooting", ssid);
+        return h_reboot(req);
+    }
     if (httpd_query_key_value(body, "ssid", ssid, sizeof(ssid)) != ESP_OK) {
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "ssid missing");
     }
@@ -277,8 +289,17 @@ static esp_err_t h_wifi(httpd_req_t *req)
     if (wifi_save_sta(ssid, pass, host) != ESP_OK) {
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "nvs write failed");
     }
-    ESP_LOGI(TAG, "saved sta ssid '%s' hostname '%s', rebooting", ssid, host[0] ? host : wifi_hostname());
+    ESP_LOGI(TAG, "saved sta network '%s' hostname '%s', rebooting", ssid, host[0] ? host : wifi_hostname());
     return h_reboot(req);
+}
+
+static esp_err_t h_wifi_list(httpd_req_t *req)
+{
+    char buf[640];
+    int n = wifi_list_json(buf, sizeof(buf) - 1);
+    buf[n++] = '\n';
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, buf, n);
 }
 
 static const char INDEX[] =
@@ -287,11 +308,18 @@ static const char INDEX[] =
     "<h3>bm-proxy</h3><pre id=s>...</pre>"
     "<p><a href=/probe>probe camera</a> &middot; <a id=c>camera API docs</a> &middot; <a href=/log>log</a>"
     " &middot; <a href=/coredump>coredump</a>"
-    "<h4>WiFi</h4><form method=post action=/wifi>"
+    "<h4>WiFi networks</h4><p>joins the strongest known network in range</p><ul id=w></ul>"
+    "<form method=post action=/wifi>"
     "<input name=ssid placeholder=ssid required> <input name=pass type=password placeholder=password> "
-    "<input name=hostname placeholder=hostname> <button>save + reboot</button></form>"
+    "<input name=hostname placeholder=hostname> <button>add + reboot</button></form>"
     "<script>c.href='http://'+location.hostname+'/control/documentation.html';"
-    "fetch('/status').then(r=>r.json()).then(j=>s.textContent=JSON.stringify(j,null,1))</script>";
+    "fetch('/status').then(r=>r.json()).then(j=>s.textContent=JSON.stringify(j,null,1));"
+    "fetch('/wifi').then(r=>r.json()).then(l=>l.forEach(n=>{let i=document.createElement('li');"
+    "i.textContent=n.ssid+' ('+n.source+(n.current?', current':'')+') ';if(n.source=='saved'){"
+    "let f=document.createElement('form');f.method='post';f.action='/wifi';f.style.display='inline';"
+    "let h=document.createElement('input');h.type='hidden';h.name='forget';h.value=n.ssid;"
+    "let b=document.createElement('button');b.textContent='forget + reboot';f.append(h,b);i.append(f)}"
+    "w.append(i)}))</script>";
 
 /* Stack headroom per task. Task stacks live on the heap, so an overflow silently
  * corrupts a neighbouring heap block; the watcher logs into the crash-proof ring. */
@@ -352,6 +380,7 @@ esp_err_t status_start(void)
         {.uri = "/status", .method = HTTP_GET, .handler = h_status},
         {.uri = "/probe", .method = HTTP_GET, .handler = h_probe},
         {.uri = "/wifi", .method = HTTP_POST, .handler = h_wifi},
+        {.uri = "/wifi", .method = HTTP_GET, .handler = h_wifi_list},
         {.uri = "/ota", .method = HTTP_POST, .handler = ota_post_handler},
         {.uri = "/log", .method = HTTP_GET, .handler = h_log},
         {.uri = "/loglevel", .method = HTTP_GET, .handler = h_loglevel},

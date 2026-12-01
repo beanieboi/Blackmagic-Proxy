@@ -1,4 +1,15 @@
 cmake_minimum_required(VERSION 3.22)
+
+# Site credentials (e.g. the onsite WiFi, CONFIG_BMP_STA2_*) live in a gitignored
+# sdkconfig.local, appended to whatever SDKCONFIG_DEFAULTS the build uses. Defaults only
+# fill keys missing from sdkconfig: after editing it, delete the build dir's sdkconfig.
+if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.local")
+    if(NOT SDKCONFIG_DEFAULTS)
+        set(SDKCONFIG_DEFAULTS "sdkconfig.defaults")
+    endif()
+    list(APPEND SDKCONFIG_DEFAULTS "sdkconfig.local")
+endif()
+
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(bm-proxy)
 

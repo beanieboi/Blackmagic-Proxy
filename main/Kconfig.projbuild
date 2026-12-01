@@ -1,11 +1,19 @@
 menu "Blackmagic Proxy"
 
 config BMP_STA_SSID
-    string "WiFi STA SSID (empty = AP only; can be set at runtime via :8080)"
+    string "Built-in STA network (more can be added at runtime via :8080/wifi)"
     default ""
 
 config BMP_STA_PASS
     string "WiFi STA password"
+    default ""
+
+config BMP_STA2_SSID
+    string "Second built-in STA network (e.g. onsite; set in gitignored sdkconfig.local)"
+    default ""
+
+config BMP_STA2_PASS
+    string "Second built-in STA network password"
     default ""
 
 config BMP_AP_ENABLE

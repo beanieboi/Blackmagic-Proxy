@@ -13,6 +13,8 @@ void usb_net_set_dns(const esp_netif_dns_info_t *dns);
 /* wifi.c: APSTA; STA creds from NVS, falling back to Kconfig */
 esp_err_t wifi_start(void);
 esp_err_t wifi_save_sta(const char *ssid, const char *pass, const char *host);
+esp_err_t wifi_forget(const char *ssid);
+int wifi_list_json(char *out, size_t len);
 void wifi_status(char *sta_ssid, size_t ssid_len, esp_ip4_addr_t *sta_ip, esp_ip4_addr_t *ap_ip, int *rssi);
 
 /* relay.c: TCP relay WiFi:port -> camera:port */

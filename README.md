@@ -23,9 +23,23 @@ client ──WiFi──▶ ESP32-S3 :80/:443 ──TCP relay──▶ 192.168.7.
   RAM stays for stacks and DMA (`free_internal` / `min_free_internal` in `/status`). TCP windows are
   32 KB; 64 KB gained only ~8 % because WiFi is the limit (~370 KB/s at RSSI −76).
 - **WiFi:** APSTA. The AP `bm-proxy-XXXX` (pw `blackmagic`, `192.168.4.1`) is always on.
-  The STA joins the network you configure.
+  The STA knows several networks and joins the strongest one in range. It rescans on every
+  disconnect, so the same device works on the bench and onsite. Networks come from two places:
+  up to 4 saved at runtime (`POST /wifi`, stored in NVS), and up to 2 built into the firmware via
+  `CONFIG_BMP_STA_*` / `CONFIG_BMP_STA2_*`.
 
 ## Build / flash (ESP-IDF v6.1 from nixpkgs-unstable)
+
+Site credentials go into a gitignored `sdkconfig.local`. Every build appends it to its sdkconfig
+defaults:
+
+```
+CONFIG_BMP_STA2_SSID="..."
+CONFIG_BMP_STA2_PASS="..."
+```
+
+Defaults only fill keys that are missing from the build's `sdkconfig`, so after editing
+`sdkconfig.local`, delete `sdkconfig` (or `build-*/sdkconfig`).
 
 ```fish
 nix develop            # first run builds .venv-idf for the IDF python tools
@@ -54,7 +68,12 @@ Suppress a single false positive with `// NOLINT(check): reason`.
 ## Field setup
 
 1. Join `bm-proxy-XXXX`, then open `http://192.168.4.1:8080`.
-2. Enter the SSID, password and (optional) hostname. They're saved to NVS and the device reboots.
+2. Add the SSID, password and (optional) hostname. The network is added to the saved list and the
+   device reboots. The list and the forget buttons are on the same page.
+   Or with curl:
+   - add: `curl -d 'ssid=X&pass=Y' :8080/wifi`
+   - forget: `curl -d forget=X :8080/wifi`
+   - list: `curl :8080/wifi`
 3. The camera API is at `http://<hostname>.local/control/api/v1/system`, or on the AP at `http://192.168.4.1/...`.
 
 ## Debugging (no cable needed)
