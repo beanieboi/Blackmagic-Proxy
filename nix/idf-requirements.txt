@@ -1,0 +1,13 @@
+# ESP-IDF v6.1 python tooling not (yet) in nixpkgs; installed into .venv-idf,
+# pinned by espidf.constraints.v6.1.txt. Everything else comes from nixpkgs.
+idf-component-manager
+esptool
+esp-idf-kconfig
+esp-idf-monitor
+esp-idf-nvs-partition-gen
+esp-idf-panic-decoder
+esp-idf-diag
+esp-idf-sbom
+esp-coredump
+pyclang
+idf-drivers-gdb

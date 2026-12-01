@@ -1,0 +1,53 @@
+menu "Blackmagic Proxy"
+
+config BMP_STA_SSID
+    string "WiFi STA SSID (empty = AP only; can be set at runtime via :8080)"
+    default ""
+
+config BMP_STA_PASS
+    string "WiFi STA password"
+    default ""
+
+config BMP_AP_ENABLE
+    bool "Always run a SoftAP"
+    default y
+
+config BMP_AP_SSID
+    string "SoftAP SSID"
+    default "bm-proxy"
+
+config BMP_AP_PASS
+    string "SoftAP password (>= 8 chars, empty = open)"
+    default "blackmagic"
+
+config BMP_AP_CHANNEL
+    int "SoftAP channel (follows STA channel when connected)"
+    range 1 13
+    default 6
+
+config BMP_HOSTNAME
+    string "mDNS / DHCP hostname"
+    default "bmcam"
+
+config BMP_USB_IP
+    string "ESP IP on the USB link"
+    default "192.168.7.1"
+
+config BMP_CAMERA_IP
+    string "Camera IP on the USB link (handed out by DHCP)"
+    default "192.168.7.2"
+
+config BMP_FWD_PORTS
+    string "TCP ports forwarded WiFi -> camera (comma separated)"
+    default "80,443"
+
+config BMP_USB_PROBE_S
+    int "Seconds to wait for camera traffic before trying the next USB profile"
+    range 10 600
+    default 45
+
+config BMP_STATUS_PORT
+    int "Port of the proxy's own status/config page"
+    default 8080
+
+endmenu

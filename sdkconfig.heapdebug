@@ -1,0 +1,7 @@
+# Debug overlay: catch heap corruption at the culprit, lwIP calls from the wrong thread.
+#   idf.py -B build-heapdbg -DSDKCONFIG=build-heapdbg/sdkconfig \
+#     -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.heapdebug" build
+CONFIG_HEAP_POISONING_COMPREHENSIVE=y
+CONFIG_HEAP_TASK_TRACKING=y
+CONFIG_LWIP_CHECK_THREAD_SAFETY=y
+CONFIG_COMPILER_STACK_CHECK_MODE_STRONG=y

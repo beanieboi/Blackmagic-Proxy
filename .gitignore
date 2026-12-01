@@ -1,0 +1,10 @@
+build/
+managed_components/
+sdkconfig
+sdkconfig.old
+dependencies.lock
+.venv-idf/
+build-ncm/
+build-trace/
+build-heapdbg/
+build-ncm-dbg/

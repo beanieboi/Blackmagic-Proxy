@@ -1,0 +1,17 @@
+# ESP-IDF-ish: 4 spaces, function braces on their own line, 120 columns
+BasedOnStyle: LLVM
+IndentWidth: 4
+ColumnLimit: 120
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterFunction: true
+AllowShortFunctionsOnASingleLine: None
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortCaseLabelsOnASingleLine: true
+AlignConsecutiveMacros: Consecutive
+AlignTrailingComments: true
+IndentCaseLabels: false
+PointerAlignment: Right
+SortIncludes: Never
+SpacesBeforeTrailingComments: 1

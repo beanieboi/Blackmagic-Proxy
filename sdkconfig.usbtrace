@@ -1,0 +1,4 @@
+# Overlay for a USB-enumeration trace build (OTA it when the camera misbehaves):
+#   idf.py -B build-trace -DSDKCONFIG=build-trace/sdkconfig \
+#     -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.usbtrace" build
+CONFIG_TINYUSB_DEBUG_LEVEL=2
