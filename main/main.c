@@ -20,6 +20,7 @@ static void start_mdns(void)
     mdns_service_add("bm-proxy status", "_http", "_tcp", CONFIG_BMP_STATUS_PORT, NULL, 0);
 }
 
+void app_main(void); /* called by IDF startup, no header declares it */
 void app_main(void)
 {
     dbglog_init();

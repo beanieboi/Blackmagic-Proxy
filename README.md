@@ -65,6 +65,9 @@ go run ./tools/lint -fix format go  # apply clang-format / gofmt
 | `go` | gofmt, go vet, staticcheck for every module in `go.work` |
 
 `tidy` and `analyzer` need a configured build dir (`idf.py build` or `idf.py reconfigure`).
+`main/` also compiles with `-Wextra -Wshadow -Wformat=2 …` on top of IDF's `-Werror=all` (see
+`main/CMakeLists.txt`). CI (`.github/workflows/ci.yml`) runs `just build`, `just build ncm` and
+`just lint` in the flake shell on every push and PR.
 Suppress a single false positive with `// NOLINT(check): reason`.
 
 ## Field setup

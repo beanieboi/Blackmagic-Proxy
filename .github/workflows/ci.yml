@@ -1,0 +1,40 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: cachix/install-nix-action@v32.1.0
+
+      # toolchains (xtensa gcc, esp-clang) + IDF tree in /nix/store
+      - uses: nix-community/cache-nix-action@v7.0.2
+        with:
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-
+          gc-max-store-size-linux: 8G
+
+      # IDF python venv (shellHook) and downloaded components
+      - uses: actions/cache@v6.1.0
+        with:
+          path: |
+            .venv-idf
+            managed_components
+          key: idf-${{ runner.os }}-${{ hashFiles('flake.lock', 'nix/*.txt', 'dependencies.lock') }}
+
+      - name: build
+        run: nix develop -c just build
+
+      - name: build ncm
+        run: nix develop -c just build ncm
+
+      - name: lint
+        run: nix develop -c just lint
