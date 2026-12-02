@@ -19,8 +19,12 @@ client ──WiFi──▶ ESP32-S3 :80/:443 ──TCP relay──▶ 192.168.7.
 - **Full pool:** when all 12 workers are busy, a new client evicts the connection that has been idle
   longest (at least 10 s). Active streams are never evicted; otherwise new clients wait in the backlog.
 - **Memory:** the 8 MB octal PSRAM backs WiFi/lwIP buffers, frame copies and relay buffers. Internal
-  RAM stays for stacks and DMA (`free_internal` / `min_free_internal` in `/status`). TCP windows are
-  32 KB; 64 KB gained only ~8 % because WiFi is the limit (~370 KB/s at RSSI −76).
+  RAM stays for stacks, DMA and the 64 KB D-/32 KB I-cache (`free_internal` / `min_free_internal` in
+  `/status`). Code and rodata run from PSRAM (`SPIRAM_XIP_FROM_PSRAM`), so flash writes (OTA, NVS,
+  coredump erase) don't stall the relay. TCP windows are 32 KB; 64 KB gained only ~8 % because WiFi is
+  the limit (~370 KB/s at RSSI −76).
+- **Watchdog:** a task stuck for 5 s panics, writes a coredump and reboots (`ESP_TASK_WDT_PANIC`).
+- **IPv4 only:** IPv6 is compiled out, so mDNS answers only with the IPv4 address.
 - **WiFi:** APSTA. The AP `bm-proxy-XXXX` (pw `blackmagic`, `192.168.4.1`) is always on.
   The STA knows several networks and joins the strongest one in range. It rescans on every
   disconnect, so the same device works on the bench and onsite. Networks come from two places:
