@@ -63,7 +63,7 @@
       packages.${system} = { inherit esp-idf; esp-clang = espClang; } // tools;
 
       devShells.${system}.default = pkgs.mkShell {
-        packages = [ python pkgs.git pkgs.cmake pkgs.ninja pkgs.dfu-util pkgs.ccache pkgs.go pkgs.go-tools espClang ]
+        packages = [ python pkgs.git pkgs.cmake pkgs.ninja pkgs.dfu-util pkgs.ccache pkgs.go pkgs.go-tools pkgs.just espClang ]
           ++ builtins.attrValues tools;
 
         env = toolEnv // {

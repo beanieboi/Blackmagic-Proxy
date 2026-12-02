@@ -42,9 +42,11 @@ Defaults only fill keys that are missing from the build's `sdkconfig`, so after 
 `sdkconfig.local`, delete `sdkconfig` (or `build-*/sdkconfig`).
 
 ```fish
-nix develop            # first run builds .venv-idf for the IDF python tools
-idf.py build
-idf.py -p /dev/ttyACM0 flash monitor   # CH343 "COM" port; native USB port = the NIC
+direnv allow           # or `nix develop`; first run builds .venv-idf for the IDF python tools
+just build             # variants: just build ncm|heapdebug|usbtrace
+just flash             # CH343 "COM" port (/dev/ttyACM0); native USB port = the NIC
+just ota               # BMP_HOST (default bmcam.local), e.g. BMP_HOST=192.168.4.1 just ota ncm
+just                   # list all recipes (check, stress, mockcam, lint, status, log, coredump…)
 ```
 
 ## Lint / static analysis
