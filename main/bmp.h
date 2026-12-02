@@ -4,7 +4,7 @@
 #include "esp_err.h"
 #include "esp_netif.h"
 
-/* usb_net.c: USB NIC (NCM/ECM/RNDIS) facing the camera, with DHCP server */
+/* usb_net.c: USB RNDIS NIC facing the camera, with DHCP server */
 esp_err_t usb_net_start(void);
 esp_netif_t *usb_net_netif(void);
 bool usb_net_mounted(void);
@@ -42,22 +42,11 @@ const char *dbglog_reset_reason(void);
 
 typedef struct {
     bool mounted, suspended_now;
-    uint32_t attached, detached, suspended, leases, host_bound;
+    uint32_t attached, detached, suspended, leases;
     uint32_t rx_frames, rx_drop, tx_frames, tx_drop;
     uint64_t rx_bytes, tx_bytes;
 } usb_net_stats_t;
 void usb_net_stats(usb_net_stats_t *out);
 
-typedef struct {
-    int index, count;
-    const char *name, *probe;
-    bool pinned, good;
-    uint32_t tried;
-    uint8_t host_mac[6];
-} usb_net_profile_info_t;
-void usb_net_profile_info(usb_net_profile_info_t *out);
-const char *usb_net_profile_name(int i);
-esp_err_t usb_net_select_profile(int profile, bool pin); /* takes effect after reboot */
-esp_err_t usb_net_reprobe(void);                         /* back to auto, profile 0, after reboot */
-esp_err_t usb_net_selftest(void);                        /* reprobe, ignoring rx with 10 s timeout, until power-off */
+void usb_net_host_mac(uint8_t out[6]);
 const char *wifi_hostname(void);

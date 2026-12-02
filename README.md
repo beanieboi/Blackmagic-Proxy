@@ -4,12 +4,11 @@ ESP32-S3 dongle that plugs into a Blackmagic camera's USB-C port, shows up as a 
 network adapter, and exposes the camera's REST API (`/control/api/v1/...`) on WiFi.
 
 ```
-client ──WiFi──▶ ESP32-S3 :80/:443 ──TCP relay──▶ 192.168.7.2:80/443 (camera, via USB ECM/RNDIS)
+client ──WiFi──▶ ESP32-S3 :80/:443 ──TCP relay──▶ 192.168.7.2:80/443 (camera, via USB RNDIS)
 ```
 
 - **USB:** the camera is the USB host. The ESP is a USB NIC (TinyUSB) at `192.168.7.1/24`, and its
-  DHCP server hands the camera `192.168.7.2`. The USB class is a runtime *profile* that
-  auto-probes (see "USB profiles").
+  DHCP server hands the camera `192.168.7.2`. The USB class is RNDIS (see "USB class").
 - **Relay:** an L4 TCP splice on every WiFi interface, served by a fixed pool of 12 workers. HTTP,
   HTTPS (TLS stays end-to-end with the camera's cert) and WebSockets pass through untouched. The
   camera only ever sees `192.168.7.1` as its peer, so it needs no gateway. NAPT is also enabled, so
@@ -43,9 +42,9 @@ Defaults only fill keys that are missing from the build's `sdkconfig`, so after 
 
 ```fish
 direnv allow           # or `nix develop`; first run builds .venv-idf for the IDF python tools
-just build             # variants: just build ncm|heapdebug|usbtrace
+just build             # variants: just build heapdebug|usbtrace
 just flash             # CH343 "COM" port (/dev/ttyACM0); native USB port = the NIC
-just ota               # BMP_HOST (default bmcam.local), e.g. BMP_HOST=192.168.4.1 just ota ncm
+just ota               # BMP_HOST (default bmcam.local), e.g. BMP_HOST=192.168.4.1 just ota
 just                   # list all recipes (check, stress, mockcam, lint, status, log, coredump…)
 ```
 
@@ -66,8 +65,7 @@ go run ./tools/lint -fix format go  # apply clang-format / gofmt
 
 `tidy` and `analyzer` need a configured build dir (`idf.py build` or `idf.py reconfigure`).
 `main/` also compiles with `-Wextra -Wshadow -Wformat=2 …` on top of IDF's `-Werror=all` (see
-`main/CMakeLists.txt`). CI (`.github/workflows/ci.yml`) runs `just build`, `just build ncm` and
-`just lint` in the flake shell on every push and PR.
+`main/CMakeLists.txt`). CI (`.github/workflows/ci.yml`) runs `just build` and `just lint` in the flake shell on every push and PR.
 Suppress a single false positive with `// NOLINT(check): reason`.
 
 ## Field setup
@@ -90,7 +88,6 @@ Suppress a single false positive with `// NOLINT(check): reason`.
 | live log | `nc bmcam.local 2323` |
 | per-frame USB trace | `curl 'bmcam.local:8080/loglevel?tag=usb_net&level=debug'` |
 | camera reachable over USB? | `curl bmcam.local:8080/probe` |
-| USB profile state / switch | `curl bmcam.local:8080/usb`, `curl 'bmcam.local:8080/usb?profile=1&pin=1'`, `?auto=1` |
 | crash dump | `curl -o core.elf bmcam.local:8080/coredump`, then `esp-coredump info_corefile -c core.elf build/bm-proxy.elf` |
 | USB enumeration trace (TinyUSB) | build with `sdkconfig.usbtrace` (see file), then OTA it |
 | task stack headroom (low-stack warnings land in `/log`) | `curl bmcam.local:8080/tasks` |
@@ -125,34 +122,15 @@ build/bmtool check -host 192.168.4.1
 build/bmtool stress -host 192.168.4.1 -soak 120s
 ```
 
-## USB profiles
+## USB class
 
-The default build (`CONFIG_TINYUSB_NET_MODE_ECM_RNDIS`) presents one profile per boot:
+RNDIS with a locally administered host MAC: what Android USB tethering looks like (`rndis_host`,
+interface `usbX` on Linux). Verified on a Micro Studio Camera 4K G2 (firmware 9.6.2) on 2026-12-01:
+CDC-ECM with a universal MAC enumerated and the camera bound the driver, but it never sent a frame;
+RNDIS got a DHCP lease and REST traffic within seconds. Earlier builds probed ECM, RNDIS and ECM
+with a local MAC per boot and offered an NCM build; that is in git history before this change.
 
-| # | name | class | host MAC | Linux iface | mimics |
-|---|---|---|---|---|---|
-| 0 | `ecm-adapter` | CDC-ECM | universal (`ESP_MAC_ETH`) | `ethX` | USB Ethernet adapter |
-| 1 | `rndis-phone` | RNDIS | local | `usbX` | Android USB tethering |
-| 2 | `ecm-local` | CDC-ECM | local | `usbX` | CDC-ECM phones/gadgets |
-
-**Auto-probe:** once the host has configured the device, if no frame arrives within
-`CONFIG_BMP_USB_PROBE_S` (45 s) the next untried profile is saved and the chip restarts. That's one
-round per power-on, then it falls back to profile 0. A profile that ever carried traffic is remembered
-as *known good* and isn't abandoned automatically. `/usb?profile=N&pin=1` pins one, and `/usb?auto=1`
-resets to auto. Every transition is logged, so `/log` after a session at the camera shows exactly
-what happened. `lsusb` shows the profile as `bcdDevice` 1.0N.
-
-**NCM** is a separate build (esp_tinyusb's glue, single profile) to load over OTA:
-
-```fish
-idf.py -B build-ncm -DSDKCONFIG=build-ncm/sdkconfig -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.ncm" build
-build/bmtool ota -host bmcam.local build-ncm/bm-proxy.bin
-```
-
-**Bench test per profile** (Linux host on the native USB port): `readlink /sys/class/net/<if>/device/driver`
-should end in `cdc_ether` (0, 2) or `rndis_host` (1). The interface is named `ethX` for 0 and `usbX` for 1/2.
-
-## USB class notes (researched 2026-12-01, not yet verified on a camera)
+## USB class notes (researched 2026-12-01)
 
 Blackmagic doesn't say which USB network classes the camera accepts. What we know:
 

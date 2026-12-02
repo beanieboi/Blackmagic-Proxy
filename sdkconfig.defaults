@@ -17,8 +17,7 @@ CONFIG_LWIP_TCP_WND_DEFAULT=32768
 CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=16
 CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=64
 
-# USB network class: ECM/RNDIS with our own glue and runtime profiles (main/usb_net.c).
-# For an NCM build use the sdkconfig.ncm overlay.
+# USB network class: RNDIS with our own glue (main/usb_net.c).
 CONFIG_TINYUSB_NET_MODE_ECM_RNDIS=y
 CONFIG_TINYUSB_DESC_MANUFACTURER_STRING="bm-proxy"
 CONFIG_TINYUSB_DESC_PRODUCT_STRING="USB Ethernet Adapter"

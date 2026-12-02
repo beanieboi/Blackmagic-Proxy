@@ -3,10 +3,8 @@ managed_components/
 sdkconfig
 sdkconfig.old
 .venv-idf/
-build-ncm/
 build-trace/
 build-heapdbg/
-build-ncm-dbg/
 
 # site credentials, see CMakeLists.txt
 sdkconfig.local

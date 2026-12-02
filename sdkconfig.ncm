@@ -1,4 +1,0 @@
-# Overlay for a CDC-NCM build (single profile, esp_tinyusb's NCM glue):
-#   idf.py -B build-ncm -DSDKCONFIG=build-ncm/sdkconfig \
-#     -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.ncm" build
-CONFIG_TINYUSB_NET_MODE_NCM=y

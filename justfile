@@ -6,13 +6,12 @@ port := env("BMP_PORT", "/dev/ttyACM0")
 default:
     @just --list
 
-# build firmware; variant: ncm | heapdebug | usbtrace (separate build dir each)
+# build firmware; variant: heapdebug | usbtrace (separate build dir each)
 build variant="":
     #!/usr/bin/env bash
     set -euo pipefail
     case "{{variant}}" in
         "") exec idf.py build ;;
-        ncm) dir=build-ncm ;;
         heapdebug) dir=build-heapdbg ;;
         usbtrace) dir=build-trace ;;
         *) echo "unknown variant {{variant}}" >&2; exit 1 ;;
@@ -32,7 +31,7 @@ ota variant="": (build variant) bmtool
     #!/usr/bin/env bash
     set -euo pipefail
     case "{{variant}}" in
-        "") dir=build ;; ncm) dir=build-ncm ;; heapdebug) dir=build-heapdbg ;; usbtrace) dir=build-trace ;;
+        "") dir=build ;; heapdebug) dir=build-heapdbg ;; usbtrace) dir=build-trace ;;
     esac
     exec build/bmtool ota -host {{host}} "$dir/bm-proxy.bin"
 
@@ -73,4 +72,4 @@ reconfig:
     idf.py reconfigure
 
 clean:
-    rm -rf build build-ncm build-heapdbg build-trace build-ncm-dbg sdkconfig sdkconfig.old
+    rm -rf build build-heapdbg build-trace sdkconfig sdkconfig.old

@@ -33,8 +33,5 @@ jobs:
       - name: build
         run: nix develop -c just build
 
-      - name: build ncm
-        run: nix develop -c just build ncm
-
       - name: lint
         run: nix develop -c just lint

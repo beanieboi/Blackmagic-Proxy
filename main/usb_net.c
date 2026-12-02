@@ -5,32 +5,17 @@
  *   [ NIC, MAC=host_mac ] <-- USB net --> [ lwIP netif "usb", MAC=own_mac, CONFIG_BMP_USB_IP/24 ]
  *                                         [ DHCP server -> CONFIG_BMP_CAMERA_IP ]
  *
- * We don't know which USB network class the camera's host stack accepts, so
- * (in ECM_RNDIS builds) the device presents one of several *profiles*, picked
- * per boot:
+ * RNDIS with a locally administered host MAC (Linux names it usb0, like Android
+ * USB tethering). The Micro Studio Camera 4K G2 ignores CDC-ECM (binds the driver,
+ * never sends a frame) and talks RNDIS.
  *
- *   0 ecm-adapter  CDC-ECM, universally administered MAC -> Linux names it ethX,
- *                  like a real USB Ethernet adapter
- *   1 rndis-phone  RNDIS, locally administered MAC -> usb0, like Android tethering
- *   2 ecm-local    CDC-ECM, locally administered MAC -> usb0
- *
- * Auto-probe: once the host has configured the device, if no frame arrives
- * within CONFIG_BMP_USB_PROBE_S the next untried profile is saved to NVS and
- * the chip restarts (one round per power-on). A profile that ever carried
- * traffic is remembered as good and never auto-abandoned. Override with
- * GET :8080/usb?profile=N[&pin=1] or reset with ?auto=1.
- *
- * NCM builds (CONFIG_TINYUSB_NET_MODE_NCM) use esp_tinyusb's own glue and have
- * one fixed profile.
- *
- * esp_tinyusb only ships NCM glue + descriptors; for ECM/RNDIS we implement
+ * esp_tinyusb only ships NCM glue + descriptors; for RNDIS we implement
  * TinyUSB's tud_network_* callbacks and descriptors ourselves. TinyUSB is not
  * thread safe, so TX frames are queued and pushed from the TinyUSB task
  * (usbd_defer_func), kicked again on every transfer-complete event.
  */
 #include <stdatomic.h>
 #include <string.h>
-#include "esp_attr.h"
 #include "esp_event.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -45,58 +30,19 @@
 #include "freertos/task.h"
 #include "lwip/esp_netif_net_stack.h"
 #include "lwip/inet.h"
-#include "nvs.h"
 #include "tinyusb.h"
 #include "tinyusb_default_config.h"
 #include "tusb.h"
 #include "bmp.h"
 
-#if CONFIG_TINYUSB_NET_MODE_NCM
-#include "tinyusb_net.h"
-#elif CONFIG_TINYUSB_NET_MODE_ECM_RNDIS
+#if !CONFIG_TINYUSB_NET_MODE_ECM_RNDIS
+#error "needs CONFIG_TINYUSB_NET_MODE_ECM_RNDIS"
+#endif
 #include "class/net/net_device.h"
 #include "device/dcd.h"
 #include "device/usbd_pvt.h"
-#else
-#error "Select CONFIG_TINYUSB_NET_MODE_ECM_RNDIS or CONFIG_TINYUSB_NET_MODE_NCM"
-#endif
 
 static const char *TAG = "usb_net";
-
-/* ------------------------------------------------------------------ profiles */
-
-typedef enum { CLS_ECM, CLS_RNDIS, CLS_NCM } nic_class_t;
-typedef struct {
-    nic_class_t cls;
-    bool universal_mac;
-    const char *name;
-} usb_profile_t;
-
-#if CONFIG_TINYUSB_NET_MODE_ECM_RNDIS
-static const usb_profile_t s_profiles[] = {
-    {CLS_ECM, true, "ecm-adapter"},
-    {CLS_RNDIS, false, "rndis-phone"},
-    {CLS_ECM, false, "ecm-local"},
-};
-#else
-static const usb_profile_t s_profiles[] = {
-    {CLS_NCM, true, "ncm"},
-};
-#endif
-#define N_PROFILES ((int)(sizeof(s_profiles) / sizeof(s_profiles[0])))
-
-/* survives the esp_restart() between profiles; reset on power-on */
-#define PROBE_MAGIC 0x05B9F00Du
-typedef struct {
-    uint32_t magic;
-    uint32_t tried;    /* bitmask of profiles tried without traffic this power cycle */
-    uint32_t selftest; /* /usb?selftest=1: probe ignores rx, 10 s timeout, until power-off */
-} probe_state_t;
-static __NOINIT_ATTR probe_state_t s_probe;
-
-static int s_profile;
-static bool s_pinned, s_good;
-static const char *s_probe_result = "pending";
 
 /* ------------------------------------------------------------------ state */
 
@@ -137,40 +83,6 @@ static void frame_free(void *data, const char *path)
 }
 static uint8_t s_host_mac[6], s_own_mac[6];
 
-static void nvs_load(void)
-{
-    nvs_handle_t h;
-    uint8_t v;
-    if (nvs_open("usb", NVS_READONLY, &h) != ESP_OK) {
-        return;
-    }
-    if (nvs_get_u8(h, "profile", &v) == ESP_OK && v < N_PROFILES) {
-        s_profile = v;
-    }
-    if (nvs_get_u8(h, "pinned", &v) == ESP_OK) {
-        s_pinned = v;
-    }
-    if (nvs_get_u8(h, "good", &v) == ESP_OK) {
-        s_good = v;
-    }
-    nvs_close(h);
-}
-
-static esp_err_t nvs_save(int profile, bool pinned, bool good)
-{
-    nvs_handle_t h;
-    esp_err_t err = nvs_open("usb", NVS_READWRITE, &h);
-    if (err != ESP_OK) {
-        return err;
-    }
-    nvs_set_u8(h, "profile", (uint8_t)profile);
-    nvs_set_u8(h, "pinned", pinned);
-    nvs_set_u8(h, "good", good);
-    err = nvs_commit(h);
-    nvs_close(h);
-    return err;
-}
-
 /* "usb_net" at DEBUG level logs a one-line summary of every frame */
 static void trace_frame(const char *dir, const uint8_t *f, size_t len)
 {
@@ -205,8 +117,7 @@ static void deliver_rx(const void *buffer, uint16_t len)
     esp_netif_receive(s_netif, copy, len, NULL);
 }
 
-/* ------------------------------------------------------------------ ECM / RNDIS glue */
-#if CONFIG_TINYUSB_NET_MODE_ECM_RNDIS
+/* ------------------------------------------------------------------ RNDIS glue */
 
 #define TXQ_LEN 24
 typedef struct {
@@ -216,10 +127,6 @@ typedef struct {
 
 static QueueHandle_t s_txq;
 static atomic_bool s_kick_pending;
-/* ECM: TinyUSB may report can_xmit before the host selected data alt 1 (e.g. after
- * re-enumeration), so only transmit once the host proved the data interface is
- * active: packet filter request or first received frame. Reset on (de)attach. */
-static bool s_ecm_active;
 
 uint8_t tud_network_mac_address[6]; /* host-side MAC, used by RNDIS */
 
@@ -239,9 +146,6 @@ static void tx_kick(void *arg)
     if (!tud_ready()) {
         txq_flush();
         return;
-    }
-    if (s_profiles[s_profile].cls == CLS_ECM && !s_ecm_active) {
-        return; /* stays queued; kicked again when the interface becomes active */
     }
     txf_t f;
     while (tud_network_can_xmit(0) && xQueueReceive(s_txq, &f, 0) == pdTRUE) {
@@ -301,9 +205,8 @@ uint16_t tud_network_xmit_cb(uint8_t *dst, void *ref, uint16_t arg)
 
 bool tud_network_recv_cb(const uint8_t *src, uint16_t size)
 {
-    if (!s_ecm_active) {
-        s_ecm_active = true;
-        tx_kick(NULL);
+    if (s_st.rx_frames == 0) {
+        ESP_LOGI(TAG, "first frame from the camera");
     }
     deliver_rx(src, size);
     tud_network_recv_renew();
@@ -314,13 +217,9 @@ void tud_network_init_cb(void)
 {
 }
 
-/* CDC-ECM SET_ETHERNET_PACKET_FILTER: the host's cdc_ether driver has bound */
+/* CDC-ECM only; TinyUSB's class driver references it */
 void tud_network_set_packet_filter_cb(uint16_t filter)
 {
-    s_st.host_bound++;
-    ESP_LOGI(TAG, "host set ECM packet filter 0x%04x (driver bound)", filter);
-    s_ecm_active = true;
-    tx_kick(NULL); /* we are in the TinyUSB task */
 }
 
 static esp_err_t nic_send(void *buffer, size_t len)
@@ -345,17 +244,12 @@ static esp_err_t nic_send(void *buffer, size_t len)
 }
 
 /* descriptors */
-enum { STR_LANG, STR_MANUF, STR_PRODUCT, STR_SERIAL, STR_NET, STR_MAC, STR_COUNT };
+enum { STR_LANG, STR_MANUF, STR_PRODUCT, STR_SERIAL, STR_NET, STR_COUNT };
 #define EP_NOTIF      0x81
 #define EP_OUT        0x02
 #define EP_IN         0x82
-#define CFG_ECM_LEN   (TUD_CONFIG_DESC_LEN + TUD_CDC_ECM_DESC_LEN)
 #define CFG_RNDIS_LEN (TUD_CONFIG_DESC_LEN + TUD_RNDIS_DESC_LEN)
 
-static const uint8_t s_cfg_ecm[] = {
-    TUD_CONFIG_DESCRIPTOR(1, 2, 0, CFG_ECM_LEN, 0, 500),
-    TUD_CDC_ECM_DESCRIPTOR(0, STR_NET, STR_MAC, EP_NOTIF, 64, EP_OUT, EP_IN, 64, CFG_TUD_NET_MTU),
-};
 static const uint8_t s_cfg_rndis[] = {
     TUD_CONFIG_DESCRIPTOR(1, 2, 0, CFG_RNDIS_LEN, 0, 500),
     TUD_RNDIS_DESCRIPTOR(0, STR_NET, EP_NOTIF, 8, EP_OUT, EP_IN, 64),
@@ -370,142 +264,33 @@ static tusb_desc_device_t s_dev_desc = {
     .bMaxPacketSize0 = CFG_TUD_ENDPOINT0_SIZE,
     .idVendor = TINYUSB_ESPRESSIF_VID,
     .idProduct = 0x4000,
-    .bcdDevice = 0x0100,
+    .bcdDevice = 0x0101, /* same as the old rndis-phone profile, so the camera sees an unchanged device */
     .iManufacturer = STR_MANUF,
     .iProduct = STR_PRODUCT,
     .iSerialNumber = STR_SERIAL,
     .bNumConfigurations = 1,
 };
-static char s_mac_str[13], s_serial_str[13];
+static char s_serial_str[13];
 static const char *s_strings[STR_COUNT];
 
 static esp_err_t nic_start(tinyusb_config_t *cfg)
 {
-    const usb_profile_t *p = &s_profiles[s_profile];
     s_txq = xQueueCreate(TXQ_LEN, sizeof(txf_t));
     xTaskCreate(tx_watchdog_task, "usb_txwd", 2560, NULL, 3, NULL);
     memcpy(tud_network_mac_address, s_host_mac, 6);
-    snprintf(s_mac_str, sizeof(s_mac_str), "%02X%02X%02X%02X%02X%02X", MAC2STR(s_host_mac));
     snprintf(s_serial_str, sizeof(s_serial_str), "%02X%02X%02X%02X%02X%02X", MAC2STR(s_own_mac));
     static const char langid[] = {0x09, 0x04};
     s_strings[STR_LANG] = langid;
     s_strings[STR_MANUF] = CONFIG_TINYUSB_DESC_MANUFACTURER_STRING;
     s_strings[STR_PRODUCT] = CONFIG_TINYUSB_DESC_PRODUCT_STRING;
     s_strings[STR_SERIAL] = s_serial_str;
-    s_strings[STR_NET] = p->cls == CLS_RNDIS ? "RNDIS network" : "CDC Ethernet";
-    s_strings[STR_MAC] = s_mac_str;
-    s_dev_desc.bcdDevice = 0x0100 + s_profile; /* visible in lsusb, handy when debugging */
+    s_strings[STR_NET] = "RNDIS network";
 
     cfg->descriptor.device = &s_dev_desc;
     cfg->descriptor.string = s_strings;
     cfg->descriptor.string_count = STR_COUNT;
-    cfg->descriptor.full_speed_config = p->cls == CLS_RNDIS ? s_cfg_rndis : s_cfg_ecm;
+    cfg->descriptor.full_speed_config = s_cfg_rndis;
     return tinyusb_driver_install(cfg);
-}
-
-/* ------------------------------------------------------------------ NCM (esp_tinyusb glue) */
-#else
-
-static esp_err_t ncm_rx(void *buffer, uint16_t len, void *ctx)
-{
-    deliver_rx(buffer, len);
-    return ESP_OK;
-}
-
-static esp_err_t nic_send(void *buffer, size_t len)
-{
-    if (!tud_ready()) {
-        s_st.tx_drop++;
-        return ESP_OK;
-    }
-    if (tinyusb_net_send_sync(buffer, len, NULL, pdMS_TO_TICKS(100)) != ESP_OK) {
-        s_st.tx_drop++;
-    } else {
-        s_st.tx_frames++;
-        s_st.tx_bytes += len;
-    }
-    return ESP_OK;
-}
-
-static esp_err_t nic_start(tinyusb_config_t *cfg)
-{
-    ESP_ERROR_CHECK(tinyusb_driver_install(cfg));
-    tinyusb_net_config_t net = {.on_recv_callback = ncm_rx};
-    memcpy(net.mac_addr, s_host_mac, 6);
-    return tinyusb_net_init(&net);
-}
-
-#endif
-
-/* ------------------------------------------------------------------ auto-probe */
-
-static uint32_t probe_rx(void)
-{
-    return s_probe.selftest ? 0 : s_st.rx_frames;
-}
-
-static void probe_task(void *arg)
-{
-    const int timeout_ms = s_probe.selftest ? 10000 : CONFIG_BMP_USB_PROBE_S * 1000;
-    for (;;) {
-        while (!tud_mounted()) {
-            vTaskDelay(pdMS_TO_TICKS(250));
-        }
-        ESP_LOGI(TAG, "host configured us (profile %s), waiting up to %ds for traffic%s", s_profiles[s_profile].name,
-                 timeout_ms / 1000, s_probe.selftest ? " [SELFTEST: ignoring rx]" : "");
-        int waited = 0;
-        while (tud_mounted() && probe_rx() == 0 && waited < timeout_ms) {
-            vTaskDelay(pdMS_TO_TICKS(250));
-            waited += 250;
-        }
-        if (!tud_mounted()) {
-            continue; /* unplugged before we could tell; start over on next mount */
-        }
-        if (probe_rx()) {
-            ESP_LOGI(TAG, "profile %s works: first frame after %d ms", s_profiles[s_profile].name, waited);
-            s_probe_result = "traffic";
-            s_probe.tried = 0;
-            if (!s_good) {
-                s_good = true;
-                nvs_save(s_profile, s_pinned, true);
-            }
-            break;
-        }
-
-        ESP_LOGW(TAG, "profile %s: configured but no frames in %ds (ecm driver bound: %s)", s_profiles[s_profile].name,
-                 timeout_ms / 1000, s_st.host_bound ? "yes" : "no/n.a.");
-        if (s_pinned) {
-            s_probe_result = "no traffic (pinned)";
-            break;
-        }
-        if (s_good) {
-            s_probe_result = "no traffic (profile worked before; /usb?auto=1 to re-probe)";
-            break;
-        }
-        s_probe.tried |= 1u << s_profile;
-        int next = -1;
-        for (int i = 0; i < N_PROFILES; i++) {
-            if (!(s_probe.tried & (1u << i))) {
-                next = i;
-                break;
-            }
-        }
-        if (next < 0 && s_profile == 0) {
-            s_probe_result = "no traffic with any profile";
-            ESP_LOGE(TAG, "no profile got traffic this power cycle; staying on %s", s_profiles[0].name);
-            break;
-        }
-        if (next < 0) {
-            next = 0; /* exhausted: fall back to the default and stop there */
-            ESP_LOGE(TAG, "no profile got traffic; returning to %s", s_profiles[0].name);
-        } else {
-            ESP_LOGW(TAG, "switching to profile %s and restarting", s_profiles[next].name);
-        }
-        nvs_save(next, false, false);
-        vTaskDelay(pdMS_TO_TICKS(300)); /* let the log reach the ring */
-        esp_restart();
-    }
-    vTaskDelete(NULL);
 }
 
 /* ------------------------------------------------------------------ public */
@@ -513,11 +298,6 @@ static void probe_task(void *arg)
 static void on_usb_event(tinyusb_event_t *e, void *arg)
 {
     static const char *names[] = {"ATTACHED", "DETACHED", "SUSPENDED", "RESUMED"};
-#if CONFIG_TINYUSB_NET_MODE_ECM_RNDIS
-    if (e->id == TINYUSB_EVENT_ATTACHED || e->id == TINYUSB_EVENT_DETACHED) {
-        s_ecm_active = false;
-    }
-#endif
     switch (e->id) {
     case TINYUSB_EVENT_ATTACHED: s_st.attached++; break;
     case TINYUSB_EVENT_DETACHED: s_st.detached++; break;
@@ -571,45 +351,9 @@ void usb_net_stats(usb_net_stats_t *out)
     out->suspended_now = tud_suspended();
 }
 
-void usb_net_profile_info(usb_net_profile_info_t *out)
+void usb_net_host_mac(uint8_t out[6])
 {
-    out->index = s_profile;
-    out->count = N_PROFILES;
-    out->name = s_profiles[s_profile].name;
-    out->pinned = s_pinned;
-    out->good = s_good;
-    out->tried = s_probe.tried;
-    out->probe = s_probe_result;
-    memcpy(out->host_mac, s_host_mac, 6);
-}
-
-const char *usb_net_profile_name(int i)
-{
-    return i >= 0 && i < N_PROFILES ? s_profiles[i].name : NULL;
-}
-
-esp_err_t usb_net_select_profile(int profile, bool pin)
-{
-    if (profile < 0 || profile >= N_PROFILES) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    s_probe.tried = 0;
-    s_probe.selftest = 0;
-    return nvs_save(profile, pin, false);
-}
-
-esp_err_t usb_net_reprobe(void)
-{
-    s_probe.tried = 0;
-    s_probe.selftest = 0;
-    return nvs_save(0, false, false);
-}
-
-esp_err_t usb_net_selftest(void)
-{
-    esp_err_t err = usb_net_reprobe();
-    s_probe.selftest = 1;
-    return err;
+    memcpy(out, s_host_mac, 6);
 }
 
 void usb_net_set_dns(const esp_netif_dns_info_t *dns)
@@ -621,24 +365,12 @@ void usb_net_set_dns(const esp_netif_dns_info_t *dns)
 
 esp_err_t usb_net_start(void)
 {
-    if (s_probe.magic != PROBE_MAGIC || esp_reset_reason() == ESP_RST_POWERON) {
-        s_probe.magic = PROBE_MAGIC;
-        s_probe.tried = 0;
-        s_probe.selftest = 0;
-    }
-    nvs_load();
-    const usb_profile_t *p = &s_profiles[s_profile];
-
     /* ESP_MAC_ETH is a universally administered address no other interface uses */
     uint8_t eth[6];
     ESP_ERROR_CHECK(esp_read_mac(eth, ESP_MAC_ETH));
     esp_derive_local_mac(s_own_mac, eth);
     s_own_mac[5] ^= 0x55; /* keep it distinct from a local host MAC derived the same way */
-    if (p->universal_mac) {
-        memcpy(s_host_mac, eth, 6);
-    } else {
-        esp_derive_local_mac(s_host_mac, eth);
-    }
+    esp_derive_local_mac(s_host_mac, eth);
 
     tinyusb_config_t tusb_cfg = TINYUSB_DEFAULT_CONFIG(on_usb_event);
     ESP_ERROR_CHECK(nic_start(&tusb_cfg));
@@ -701,10 +433,6 @@ esp_err_t usb_net_start(void)
         ESP_LOGW(TAG, "NAPT enable failed; camera won't have upstream internet");
     }
 
-    xTaskCreate(probe_task, "usb_probe", 3072, NULL, 3, NULL);
-
-    ESP_LOGI(TAG, "usb nic profile %d/%d '%s'%s%s, host mac " MACSTR ", own " IPSTR " (tried mask 0x%lx)", s_profile,
-             N_PROFILES, p->name, s_pinned ? " [pinned]" : "", s_good ? " [known good]" : "", MAC2STR(s_host_mac),
-             IP2STR(&ip_info.ip), (unsigned long)s_probe.tried);
+    ESP_LOGI(TAG, "usb nic rndis, host mac " MACSTR ", own " IPSTR, MAC2STR(s_host_mac), IP2STR(&ip_info.ip));
     return ESP_OK;
 }

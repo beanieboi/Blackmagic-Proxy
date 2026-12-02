@@ -8,7 +8,6 @@
  *   GET  /log              log ring (current + previous boots)
  *   GET  /loglevel?tag=usb_net&level=debug   (tag "*" = all)
  *   GET  /coredump         ELF core dump of the last crash; DELETE erases it
- *   GET  /usb[?profile=N[&pin=1] | ?auto=1]   USB class profile (see usb_net.c)
  *   POST /reboot
  */
 #include <ctype.h>
@@ -52,8 +51,8 @@ static esp_err_t h_status(httpd_req_t *req)
     esp_ip4_addr_t cam = {.addr = camera_ip()};
     usb_net_stats_t u;
     usb_net_stats(&u);
-    usb_net_profile_info_t pi;
-    usb_net_profile_info(&pi);
+    uint8_t host_mac[6];
+    usb_net_host_mac(host_mac);
     size_t cd = 0;
     bool has_cd = coredump_present(&cd);
     snprintf(
@@ -61,9 +60,7 @@ static esp_err_t h_status(httpd_req_t *req)
         "{\"uptime_s\":%lld,\"reset_reason\":\"%s\",\"firmware\":\"%s\",\"hostname\":\"%s\","
         "\"free_heap\":%lu,\"min_free_heap\":%lu,\"free_internal\":%lu,\"min_free_internal\":%lu,\"coredump_bytes\":%u,"
         "\"wifi\":{\"sta_ssid\":\"%s\",\"sta_ip\":\"" IPSTR "\",\"rssi\":%d,\"ap_ip\":\"" IPSTR "\"},"
-        "\"usb\":{\"profile\":\"%s\",\"profile_index\":%d,\"pinned\":%s,\"known_good\":%s,\"tried_mask\":%lu,"
-        "\"probe\":\"%s\",\"host_mac\":\"" MACSTR
-        "\",\"host_bound\":%lu,\"mounted\":%s,\"suspended\":%s,\"attached\":%lu,\"detached\":%lu,\"suspends\":%lu,"
+        "\"usb\":{\"host_mac\":\"" MACSTR "\",\"mounted\":%s,\"suspended\":%s,\"attached\":%lu,\"detached\":%lu,\"suspends\":%lu,"
         "\"leases\":%lu,\"camera_ip\":\"" IPSTR "\",\"rx_frames\":%lu,\"rx_bytes\":%llu,"
         "\"rx_drop\":%lu,\"tx_frames\":%lu,\"tx_bytes\":%llu,\"tx_drop\":%lu},"
         "\"relay\":{\"ports\":\"%s\",\"active\":%d,\"total\":%lu}}\n",
@@ -71,9 +68,7 @@ static esp_err_t h_status(httpd_req_t *req)
         (unsigned long)esp_get_free_heap_size(), (unsigned long)esp_get_minimum_free_heap_size(),
         (unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
         (unsigned long)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL), has_cd ? (unsigned)cd : 0, ssid,
-        IP2STR(&sta), rssi, IP2STR(&ap), pi.name, pi.index, pi.pinned ? "true" : "false", pi.good ? "true" : "false",
-        (unsigned long)pi.tried, pi.probe, MAC2STR(pi.host_mac), (unsigned long)u.host_bound,
-        u.mounted ? "true" : "false", u.suspended_now ? "true" : "false", (unsigned long)u.attached,
+        IP2STR(&sta), rssi, IP2STR(&ap), MAC2STR(host_mac), u.mounted ? "true" : "false", u.suspended_now ? "true" : "false", (unsigned long)u.attached,
         (unsigned long)u.detached, (unsigned long)u.suspended, (unsigned long)u.leases, IP2STR(&cam),
         (unsigned long)u.rx_frames, (unsigned long long)u.rx_bytes, (unsigned long)u.rx_drop,
         (unsigned long)u.tx_frames, (unsigned long long)u.tx_bytes, (unsigned long)u.tx_drop, CONFIG_BMP_FWD_PORTS,
@@ -199,49 +194,6 @@ static esp_err_t h_reboot(httpd_req_t *req)
     httpd_resp_sendstr(req, "rebooting\n");
     xTaskCreate(reboot_task, "reboot", 2048, NULL, 5, NULL);
     return ESP_OK;
-}
-
-/* GET /usb                     -> profiles + current state
- * GET /usb?profile=N[&pin=1]    -> select profile (pin = disable auto-probe), reboot
- * GET /usb?auto=1               -> re-enable auto-probe from profile 0, reboot
- * GET /usb?selftest=1           -> like auto, but the probe ignores rx (exercise the cycle) */
-static esp_err_t h_usb(httpd_req_t *req)
-{
-    char q[64], v[8];
-    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK) {
-        esp_err_t err = ESP_ERR_INVALID_ARG;
-        if (httpd_query_key_value(q, "auto", v, sizeof(v)) == ESP_OK && !strcmp(v, "1")) {
-            err = usb_net_reprobe();
-        } else if (httpd_query_key_value(q, "selftest", v, sizeof(v)) == ESP_OK && !strcmp(v, "1")) {
-            err = usb_net_selftest();
-        } else if (httpd_query_key_value(q, "profile", v, sizeof(v)) == ESP_OK) {
-            char pin[4] = "0";
-            httpd_query_key_value(q, "pin", pin, sizeof(pin));
-            char *end;
-            long idx = strtol(v, &end, 10);
-            if (end != v && *end == 0) {
-                err = usb_net_select_profile((int)idx, !strcmp(pin, "1"));
-            }
-        }
-        if (err != ESP_OK) {
-            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "usage: /usb?profile=N[&pin=1] | /usb?auto=1");
-        }
-        ESP_LOGI(TAG, "usb profile change requested: %s", q);
-        return h_reboot(req);
-    }
-    usb_net_profile_info_t pi;
-    usb_net_profile_info(&pi);
-    char buf[512];
-    int n =
-        snprintf(buf, sizeof(buf),
-                 "{\"current\":%d,\"pinned\":%s,\"known_good\":%s,\"tried_mask\":%lu,\"probe\":\"%s\",\"profiles\":[",
-                 pi.index, pi.pinned ? "true" : "false", pi.good ? "true" : "false", (unsigned long)pi.tried, pi.probe);
-    for (int i = 0; i < pi.count && n < (int)sizeof(buf) - 40; i++) {
-        n += snprintf(buf + n, sizeof(buf) - n, "%s\"%s\"", i ? "," : "", usb_net_profile_name(i));
-    }
-    snprintf(buf + n, sizeof(buf) - n, "]}\n");
-    httpd_resp_set_type(req, "application/json");
-    return httpd_resp_sendstr(req, buf);
 }
 
 static esp_err_t h_wifi(httpd_req_t *req)
@@ -387,7 +339,6 @@ esp_err_t status_start(void)
         {.uri = "/coredump", .method = HTTP_GET, .handler = h_coredump},
         {.uri = "/coredump", .method = HTTP_DELETE, .handler = h_coredump_delete},
         {.uri = "/reboot", .method = HTTP_POST, .handler = h_reboot},
-        {.uri = "/usb", .method = HTTP_GET, .handler = h_usb},
         {.uri = "/tasks", .method = HTTP_GET, .handler = h_tasks},
     };
     xTaskCreate(stack_watch_task, "stack_watch", 3072, NULL, 1, NULL);

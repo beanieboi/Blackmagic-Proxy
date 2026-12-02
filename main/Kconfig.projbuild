@@ -49,11 +49,6 @@ config BMP_FWD_PORTS
     string "TCP ports forwarded WiFi -> camera (comma separated)"
     default "80,443"
 
-config BMP_USB_PROBE_S
-    int "Seconds to wait for camera traffic before trying the next USB profile"
-    range 10 600
-    default 45
-
 config BMP_STATUS_PORT
     int "Port of the proxy's own status/config page"
     default 8080
