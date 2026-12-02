@@ -60,7 +60,8 @@ static esp_err_t h_status(httpd_req_t *req)
         "{\"uptime_s\":%lld,\"reset_reason\":\"%s\",\"firmware\":\"%s\",\"hostname\":\"%s\","
         "\"free_heap\":%lu,\"min_free_heap\":%lu,\"free_internal\":%lu,\"min_free_internal\":%lu,\"coredump_bytes\":%u,"
         "\"wifi\":{\"sta_ssid\":\"%s\",\"sta_ip\":\"" IPSTR "\",\"rssi\":%d,\"ap_ip\":\"" IPSTR "\"},"
-        "\"usb\":{\"host_mac\":\"" MACSTR "\",\"mounted\":%s,\"suspended\":%s,\"attached\":%lu,\"detached\":%lu,\"suspends\":%lu,"
+        "\"usb\":{\"host_mac\":\"" MACSTR
+        "\",\"mounted\":%s,\"suspended\":%s,\"attached\":%lu,\"detached\":%lu,\"suspends\":%lu,"
         "\"leases\":%lu,\"camera_ip\":\"" IPSTR "\",\"rx_frames\":%lu,\"rx_bytes\":%llu,"
         "\"rx_drop\":%lu,\"tx_frames\":%lu,\"tx_bytes\":%llu,\"tx_drop\":%lu},"
         "\"relay\":{\"ports\":\"%s\",\"active\":%d,\"total\":%lu}}\n",
@@ -68,11 +69,12 @@ static esp_err_t h_status(httpd_req_t *req)
         (unsigned long)esp_get_free_heap_size(), (unsigned long)esp_get_minimum_free_heap_size(),
         (unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
         (unsigned long)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL), has_cd ? (unsigned)cd : 0, ssid,
-        IP2STR(&sta), rssi, IP2STR(&ap), MAC2STR(host_mac), u.mounted ? "true" : "false", u.suspended_now ? "true" : "false", (unsigned long)u.attached,
-        (unsigned long)u.detached, (unsigned long)u.suspended, (unsigned long)u.leases, IP2STR(&cam),
-        (unsigned long)u.rx_frames, (unsigned long long)u.rx_bytes, (unsigned long)u.rx_drop,
-        (unsigned long)u.tx_frames, (unsigned long long)u.tx_bytes, (unsigned long)u.tx_drop, CONFIG_BMP_FWD_PORTS,
-        relay_active(), (unsigned long)relay_total());
+        IP2STR(&sta), rssi, IP2STR(&ap), MAC2STR(host_mac), u.mounted ? "true" : "false",
+        u.suspended_now ? "true" : "false", (unsigned long)u.attached, (unsigned long)u.detached,
+        (unsigned long)u.suspended, (unsigned long)u.leases, IP2STR(&cam), (unsigned long)u.rx_frames,
+        (unsigned long long)u.rx_bytes, (unsigned long)u.rx_drop, (unsigned long)u.tx_frames,
+        (unsigned long long)u.tx_bytes, (unsigned long)u.tx_drop, CONFIG_BMP_FWD_PORTS, relay_active(),
+        (unsigned long)relay_total());
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_sendstr(req, buf);
 }
